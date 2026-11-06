@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Harness Meter</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7; --surface-1: #fcfcfb; --ink: #0b0b0b; --ink-2: #52514e; --muted: #898781;
+  --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,0.10);
+  --s-input: #2a78d6; --s-output: #eb6834; --s-cw: #1baf7a; --s-cr: #eda100;
+  --bad: #b3261e;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #0d0d0d; --surface-1: #1a1a19; --ink: #f0efec; --ink-2: #c3c2b7; --muted: #898781;
+    --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
+    --s-input: #3987e5; --s-output: #d95926; --s-cw: #199e70; --s-cr: #c98500; --bad: #f2b8b5;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0d0d0d; --surface-1: #1a1a19; --ink: #f0efec; --ink-2: #c3c2b7; --muted: #898781;
+  --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
+  --s-input: #3987e5; --s-output: #d95926; --s-cw: #199e70; --s-cr: #c98500; --bad: #f2b8b5;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1200px; margin: 0 auto; padding: 16px; }
+h1 { font-size: 20px; margin: 8px 0 4px; } h2 { font-size: 16px; margin: 0 0 8px; }
+.note { color: var(--ink-2); font-size: 12px; }
+section { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin: 12px 0; overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 13px; }
+th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th:first-child, td:first-child, td.l, th.l { text-align: left; }
+th { color: var(--ink-2); font-weight: 600; }
+tr.sel td { background: color-mix(in srgb, var(--s-input) 12%, transparent); }
+tr.click { cursor: pointer; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
+.tile { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
+.tile b { display: block; font-size: 22px; } .tile span { color: var(--ink-2); font-size: 12px; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); margin-bottom: 8px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+.bad { color: var(--bad); font-weight: 600; }
+select, button { font: inherit; color: var(--ink); background: var(--surface-1); border: 1px solid var(--axis); border-radius: 6px; padding: 4px 8px; }
+#tip { position: fixed; pointer-events: none; background: var(--surface-1); color: var(--ink); border: 1px solid var(--axis); border-radius: 6px; padding: 6px 8px; font-size: 12px; display: none; z-index: 9; font-variant-numeric: tabular-nums; }
+details summary { cursor: pointer; color: var(--ink-2); font-size: 12px; margin-top: 8px; }
+svg text { fill: var(--ink-2); font-size: 11px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Harness Meter</h1>
+  <div class="note">All costs are <b>ESTIMATES</b> (list price × transcript tokens), not a bill. Tokens are per API call; cache hit rate = cache_read / (input + cache_creation + cache_read).</div>
+
+  <section><h2>Sessions</h2><div id="sessions">loading…</div></section>
+  <div id="detail"></div>
+  <section><h2>Config comparison (same task, repeated runs)</h2><div id="compare">loading…</div></section>
+  <section><h2>Parser health</h2><div id="health">loading…</div></section>
+</main>
+<div id="tip"></div>
+<script>
+const $ = s => document.querySelector(s);
+const fmt = n => n == null ? '–' : Number(n).toLocaleString('en-US', { maximumFractionDigits: 0 });
+const usd = n => n == null ? '–' : (n < 0 ? '−$' : '$') + Math.abs(n).toFixed(Math.abs(n) < 0.1 ? 5 : 3);
+const pct = n => n == null ? '–' : (n * 100).toFixed(1) + '%';
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const get = p => fetch(p).then(r => r.json());
+const TYPES = [['input', 'Input', '--s-input'], ['cache_creation', 'Cache write', '--s-cw'], ['cache_read', 'Cache read', '--s-cr'], ['output', 'Output', '--s-output']];
+const tip = $('#tip');
+document.addEventListener('mousemove', e => {
+  const t = e.target.closest('[data-tip]');
+  if (!t) { tip.style.display = 'none'; return; }
+  tip.innerHTML = t.dataset.tip; tip.style.display = 'block';
+  tip.style.left = Math.min(e.clientX + 12, innerWidth - tip.offsetWidth - 8) + 'px'; tip.style.top = (e.clientY + 12) + 'px';
+});
+const table = (cols, rows, rowAttr = () => '') => `<table><tr>${cols.map(c => `<th class="${c[2] || ''}">${c[0]}</th>`).join('')}</tr>${rows.map(r => `<tr ${rowAttr(r)}>${cols.map(c => `<td class="${c[2] || ''}">${c[1](r)}</td>`).join('')}</tr>`).join('')}</table>`;
+const legend = () => `<div class="legend">${TYPES.map(t => `<span><i style="background:var(${t[2]})"></i>${t[1]}</span>`).join('')}</div>`;
+
+// Horizontal stacked bars: one row per item, 2px surface gap between segments, 4px rounded data end.
+function stacked(rows, label, total) {
+  const W = 760, L = 120, H = 22, max = Math.max(1, ...rows.map(total));
+  const body = rows.map((r, i) => {
+    let x = L; const y = i * (H + 8);
+    const segs = TYPES.map(([k, name, v]) => {
+      const w = Math.max(0, (r[k] / max) * (W - L - 70) - 2);
+      const s = w > 0 ? `<rect x="${x}" y="${y}" width="${w}" height="${H}" rx="${k === 'output' ? 4 : 0}" fill="var(${v})" data-tip="${esc(label(r))}<br>${name}: ${fmt(r[k])}"/>` : '';
+      x += w > 0 ? w + 2 : 0; return s;
+    }).join('');
+    return `<text x="${L - 6}" y="${y + H / 2 + 4}" text-anchor="end">${esc(label(r)).slice(0, 18)}</text>${segs}<text x="${x + 4}" y="${y + H / 2 + 4}">${fmt(total(r))}</text>`;
+  }).join('');
+  return `<svg viewBox="0 0 ${W} ${rows.length * (H + 8)}" width="100%" role="img" aria-label="stacked token bars">${body}</svg>`;
+}
+function bars(rows, label, val, fmtv) {
+  const W = 760, L = 160, H = 18, max = Math.max(1, ...rows.map(val));
+  return `<svg viewBox="0 0 ${W} ${rows.length * (H + 6)}" width="100%" role="img" aria-label="bar chart">${rows.map((r, i) => {
+    const w = Math.max(1, val(r) / max * (W - L - 90)), y = i * (H + 6);
+    return `<text x="${L - 6}" y="${y + H / 2 + 4}" text-anchor="end">${esc(label(r)).slice(0, 24)}</text><rect x="${L}" y="${y}" width="${w}" height="${H}" rx="4" fill="var(--s-input)" data-tip="${esc(label(r))}: ${fmtv(val(r))}"/><text x="${L + w + 4}" y="${y + H / 2 + 4}">${fmtv(val(r))}</text>`;
+  }).join('')}</svg>`;
+}
+
+async function loadSessions() {
+  const ss = await get('/api/sessions');
+  if (!ss.length) { $('#sessions').textContent = 'No sessions yet. Run `node src/cli.ts ingest --all` or configure the hooks.'; return; }
+  $('#sessions').innerHTML = table([
+    ['Session', r => esc(r.session_id.slice(0, 8)), 'l'], ['Last activity', r => esc((r.last_ts || '').slice(0, 16)), 'l'], ['cwd', r => esc((r.cwd || '').split('/').slice(-2).join('/')), 'l'],
+    ['Config', r => esc(r.config_hash || '–'), 'l'], ['Task/run', r => esc(r.task_id ? `${r.task_id}/${r.run_id}` : '–'), 'l'],
+    ['Calls', r => fmt(r.calls)], ['Cache hit', r => pct(r.cache_hit_rate)], ['Cost (est.)', r => usd(r.cost_usd_est)],
+  ], ss.slice(0, 200), r => `class="click" data-sid="${r.session_id}"`);
+  $('#sessions').onclick = e => { const tr = e.target.closest('tr[data-sid]'); if (tr) { document.querySelectorAll('tr.sel').forEach(x => x.classList.remove('sel')); tr.classList.add('sel'); loadDetail(tr.dataset.sid); } };
+  $('#sessions tr[data-sid]').click();
+}
+
+async function loadDetail(sid) {
+  const [s, a] = await Promise.all([get('/api/session/' + sid), get('/api/session/' + sid + '/attribution')]);
+  const v = s.validation, o = v.otel, fo = a.fixed_overhead;
+  const turns = s.turns.filter(t => t.total.calls);
+  $('#detail').innerHTML = `
+  <section><h2>Session ${esc(sid)}</h2>
+    <div class="tiles">
+      <div class="tile"><b>${usd(s.totals.cost_usd_est)}</b><span>cost (estimate)</span></div>
+      <div class="tile"><b>${pct(s.totals.cache_hit_rate)}</b><span>cache hit rate</span></div>
+      <div class="tile"><b>${fmt(s.totals.calls)}</b><span>API calls (${fmt(s.subagents.calls)} subagent)</span></div>
+      <div class="tile"><b>${fmt(s.compactions)}</b><span>compaction turns</span></div>
+      <div class="tile"><b>${fo ? fmt(fo.estimated_tokens) : '–'}</b><span>fixed overhead tokens</span></div>
+      <div class="tile"><b>${o ? pct(o.match_rate) : 'n/a'}</b><span>OTel exact match</span></div>
+      <div class="tile"><b class="${v.parse.parse_failure_rate > 0 ? 'bad' : ''}">${pct(v.parse.parse_failure_rate)}</b><span>parse failure rate</span></div>
+    </div>
+    <div class="note">config ${esc(s.config_hash || '(no SessionStart hook)')} · Claude Code ${esc(s.version)} · ${esc(s.cwd)} ${s.unassigned_calls ? `· <span class="bad">${s.unassigned_calls} calls without a turn</span>` : ''}</div>
+  </section>
+  <section><h2>Tokens per turn (subagents rolled up)</h2>${legend()}
+    ${stacked(turns.map(t => ({ ...t.total, idx: t.idx, prompt: t.prompt_preview, compaction: t.compaction })), r => `#${r.idx}${r.compaction ? ' ⟳compact' : ''} ${r.prompt || ''}`, r => r.input + r.output + r.cache_creation + r.cache_read)}
+    <details><summary>Table view</summary>${table([
+      ['Turn', t => `#${t.idx}${t.is_meta ? ' (meta)' : ''}`, 'l'], ['Prompt', t => esc((t.prompt_preview || '').slice(0, 50)), 'l'], ['Compaction', t => t.compaction ? `yes (${fmt(t.compaction_pre_tokens)} pre)` : ''],
+      ['Calls', t => `${t.main.calls}+${t.subagents.calls}`], ['Input', t => fmt(t.total.input)], ['Cache write', t => fmt(t.total.cache_creation)], ['Cache read', t => fmt(t.total.cache_read)], ['Output', t => fmt(t.total.output)],
+      ['Hit', t => pct(t.total.cache_hit_rate)], ['Cost (est.)', t => usd(t.total.cost_usd_est)],
+      ['Skills/agents/MCP (hooks)', t => esc(t.activity ? [...t.activity.skills, ...t.activity.agents.map(x => 'agent:' + x), ...t.activity.mcp_tools].join(', ') : 'no hook data'), 'l'],
+    ], s.turns)}</details>
+  </section>
+  <section><h2>Fixed overhead (first main-thread call)</h2>
+    ${fo ? `<div class="note">Harness tokens present in call 1: <b>${fmt(fo.estimated_tokens)}</b> vs measured prompt of call 1: <b>${fmt(fo.first_call_prompt_tokens_measured)}</b> (cache read ${fmt(fo.first_call_cache_read_tokens)}). Element sizes are chars/3.5 estimates unless measured with count_tokens.</div>
+    ${bars(fo.by_kind.sort((x, y) => y.tokens - x.tokens), r => r.kind, r => r.tokens, fmt)}` : 'no main-thread calls'}
+  </section>
+  <section><h2>Attribution: what each harness element cost across later calls</h2>
+    <div class="note">Rule A1–A6 (docs/DESIGN.md §4): element tokens are billed by prefix position — read budget for tools/system and elements already seen, cache-write then input for newly injected ones.</div>
+    ${table([
+      ['Element', e => esc(e.name), 'l'], ['Kind', e => esc(e.kind), 'l'], ['Scope', e => esc(e.scope), 'l'], ['Tokens', e => fmt(e.tokens)], ['Method', e => esc(e.method), 'l'], ['Calls', e => fmt(e.calls_present)],
+      ['Read', e => fmt(e.read_tokens)], ['Write', e => fmt(e.write_tokens)], ['Input', e => fmt(e.input_tokens)], ['Cost (est.)', e => usd(e.attributed_cost_usd_est)],
+    ], a.elements.slice(0, 60))}
+  </section>
+  <section><h2>Cross-validation</h2>
+    ${o ? `<div class="note">${o.matched}/${o.transcript_calls} transcript calls found in OTel api_request events; ${o.exact_token_match} exact on all 4 types. Cost estimate vs Claude Code's own cost_usd: ${usd(o.cost_est_usd)} vs ${usd(o.cost_claude_code_usd)} (${o.cost_error_pct == null ? '–' : o.cost_error_pct.toFixed(3) + '%'}). OTel-only requests: ${o.otel_only.length}.</div>
+    ${table([['Type', r => r.type, 'l'], ['Transcript', r => fmt(r.transcript)], ['OTel metric', r => fmt(r.otel_metric)], ['Diff', r => r.otel_metric == null ? '–' : `<span class="${r.otel_metric !== r.transcript ? 'bad' : ''}">${fmt(r.otel_metric - r.transcript)}</span>`]], o.metric_sums)}`
+    : '<div class="note">No OTel data for this session (telemetry not enabled when it ran).</div>'}
+  </section>`;
+}
+
+async function loadCompare() {
+  const c = await get('/api/compare');
+  if (!c.groups.length) { $('#compare').innerHTML = '<div class="note">No tagged runs. Launch with HARNESS_TASK_ID=... HARNESS_RUN_ID=... claude ...</div>'; return; }
+  const ci = s => s.ci95 ? `${usd(s.ci95[0])} – ${usd(s.ci95[1])}` : '–';
+  $('#compare').innerHTML = table([
+    ['Task', g => esc(g.task_id), 'l'], ['Config', g => esc(g.config_hash), 'l'], ['n', g => g.stats.cost_usd_est.n],
+    ['Cost mean', g => usd(g.stats.cost_usd_est.mean)], ['median', g => usd(g.stats.cost_usd_est.median)], ['sd', g => usd(g.stats.cost_usd_est.stdev)], ['95% CI', g => ci(g.stats.cost_usd_est)],
+    ['Tokens median', g => fmt(g.stats.total_tokens.median)], ['Hit rate mean', g => pct(g.stats.cache_hit_rate.mean)],
+    ['Fixed overhead median', g => fmt(g.stats.fixed_overhead_tokens_est.median)], ['Call-1 prompt (sd)', g => `${fmt(g.stats.first_call_prompt_tokens.median)} (${fmt(g.stats.first_call_prompt_tokens.stdev)})`],
+  ], c.groups);
+}
+
+async function loadHealth() {
+  const h = await get('/api/health');
+  const t = h.totals;
+  $('#health').innerHTML = `<div class="note">${fmt(t.lines)} transcript lines · bad JSON ${fmt(t.bad_json)} · unknown record types ${fmt(t.unknown_type)} · assistant without usage ${fmt(t.missing_usage)}</div>` +
+    (h.unknown_fields.length ? table([['Record type', r => esc(r.record_type), 'l'], ['Unknown field (kept raw)', r => esc(r.field), 'l'], ['Count', r => fmt(r.count)], ['First seen in', r => esc((r.first_session || '').slice(0, 8)), 'l']], h.unknown_fields) : '<div class="note">No unknown fields.</div>');
+}
+loadSessions(); loadCompare(); loadHealth();
+</script>
+</body>
+</html>

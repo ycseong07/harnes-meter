@@ -1,0 +1,86 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /Users/seongyeonchan/Documents/git_repo/test-mcp/src/hook-cli.ts"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /Users/seongyeonchan/Documents/git_repo/test-mcp/src/hook-cli.ts"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /Users/seongyeonchan/Documents/git_repo/test-mcp/src/hook-cli.ts"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /Users/seongyeonchan/Documents/git_repo/test-mcp/src/hook-cli.ts"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /Users/seongyeonchan/Documents/git_repo/test-mcp/src/hook-cli.ts"
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /Users/seongyeonchan/Documents/git_repo/test-mcp/src/hook-cli.ts"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /Users/seongyeonchan/Documents/git_repo/test-mcp/src/hook-cli.ts"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /Users/seongyeonchan/Documents/git_repo/test-mcp/src/hook-cli.ts"
+          }
+        ]
+      }
+    ]
+  }
+}

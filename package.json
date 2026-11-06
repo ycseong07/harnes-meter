@@ -1,0 +1,18 @@
+{
+  "name": "harness-meter",
+  "version": "0.1.0",
+  "description": "Measures cost/token impact of Claude Code harness configuration (MCP server + hook recorder + OTLP receiver + dashboard)",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "mcp": "node src/server.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.6.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  }
+}
