@@ -7,7 +7,7 @@ import { openDb } from '../src/db.ts';
 import { ingestTranscript } from '../src/ingest.ts';
 import { recordHookEvent, snapshotConfig } from '../src/hooks.ts';
 import { ingestOtlp } from '../src/otlp.ts';
-import { sessionSummary, attribution, compareConfigs, stats, callCost, loadPrices } from '../src/analysis.ts';
+import { sessionSummary, attribution, compareConfigs, stats, callCost, loadPrices, transcriptMetrics, latency, percentile } from '../src/analysis.ts';
 
 const FX = path.join(import.meta.dirname, 'fixtures');
 const PROBE_SID = '830b9acf-7f07-4bc9-af71-daedf8599ef1';
@@ -132,6 +132,42 @@ test('price history: cost is recomputed from the price effective at call time; h
   const h = { ...call, model: 'claude-haiku-5-5', input_tokens: 200_000 };
   assert.ok(Math.abs(callCost(h, loadPrices(db))!.total - 0.1) < 1e-12); // 200K × $0.50/M
   assert.equal(callCost({ ...call, model: 'unknown-model' }, loadPrices(db)), null);
+});
+
+test('golden: duration, tool calls, TTFT/TPOT from probe (main + subagent, OTel api_request)', () => {
+  const db = probeDb();
+  const t = transcriptMetrics(db, PROBE_SID);
+  assert.equal(t.duration_s, 13.452); // 05:39:46.202 .. 05:39:59.654 across main + subagent files
+  assert.deepEqual([t.tool_calls, t.tool_errors, t.tool_calls_invalid, t.tool_call_validity], [4, 0, 0, 1]);
+  const l = latency(db, PROBE_SID)!;
+  assert.equal(l.otel_calls, 6);
+  assert.deepEqual(l.ttft_ms, { median: (670 + 800) / 2, p95: 991 }); // ttft_ms: 991 654 806 800 670 585
+  assert.equal(l.tpot_ms.p95, (2412 - 991) / (245 - 1));
+  assert.equal(latency(openDb(':memory:'), PROBE_SID), null);
+});
+
+test('tool call validity counts InputValidationError results only; execution errors are tool_errors', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-'));
+  const f = path.join(dir, 'v.jsonl');
+  const rec = (type: string, content: any[]) => JSON.stringify({ type, sessionId: 'v1', timestamp: '2026-11-06T00:00:00Z', message: { role: type, content } });
+  fs.writeFileSync(f, [
+    rec('assistant', [{ type: 'tool_use', id: 'a', name: 'Read', input: {} }, { type: 'tool_use', id: 'b', name: 'Bash', input: { command: 'false' } }]),
+    rec('assistant', [{ type: 'tool_use', id: 'c', name: 'Bash', input: { command: 'ls' } }]),
+    // format captured from a real Claude Code session (Read without file_path)
+    rec('user', [{ type: 'tool_result', tool_use_id: 'a', is_error: true, content: '<tool_use_error>InputValidationError: Read failed due to the following issue:\nThe required parameter `file_path` is missing</tool_use_error>' }]),
+    rec('user', [{ type: 'tool_result', tool_use_id: 'b', is_error: true, content: [{ type: 'text', text: 'Exit code 1' }] }]),
+    rec('user', [{ type: 'tool_result', tool_use_id: 'c', content: 'ok' }]),
+  ].join('\n'));
+  const db = openDb(':memory:');
+  ingestTranscript(db, f);
+  const t = transcriptMetrics(db, 'v1');
+  assert.deepEqual([t.tool_calls, t.tool_errors, t.tool_calls_invalid, t.tool_call_validity], [3, 2, 1, 2 / 3]);
+});
+
+test('percentile: nearest rank', () => {
+  assert.equal(percentile([5, 1, 4, 2, 3], 0.95), 5);
+  assert.equal(percentile(Array.from({ length: 20 }, (_, i) => i + 1), 0.95), 19);
+  assert.equal(percentile([], 0.95), null);
 });
 
 test('stats: mean/median/sample variance/95% t-interval', () => {

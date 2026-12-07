@@ -49,6 +49,9 @@ JSON 내보내기(`export_json`)는 이 테이블들 위에 얹은 뷰일 뿐이
   - 시드 단가의 출처는 claude-api 스킬의 모델 표(2026-10-06 캐시)다. haiku-5-5 단가는 OTel `cost_usd`와 소수점 끝자리까지 일치해서 확인됐다.
 - **턴 롤업**: 턴 = promptId. 서브에이전트 호출은 부모 턴에 합산하고, 결과는 `main` / `subagents` / `total`로 나눠 보여준다.
 - **compaction**: 경계가 나온 시점의 턴에 플래그를 붙인다 (`compact_boundary` 또는 훅 `PreCompact`). compaction 요약 호출 자체는 transcript에 없다는 점에 주의 (SCHEMA §1.5).
+- **완료 시간 `duration_s`** = 세션 transcript(main + 서브에이전트) 기록의 최소~최대 `timestamp` 차이. 대화형 세션에서는 사용자를 기다린 시간도 포함되므로 `claude -p` 실험 실행에서 의미가 있다. `compare_configs`의 `stats.duration_s.p95`가 실행들의 P95 완료 시간이다. `sessions.last_ts`는 마지막으로 처리한 파일의 마지막 기록이라 최대 시각이 아닐 수 있어서 쓰지 않는다.
+- **Tool Call Validity** = (tool_use 수 − InputValidationError 결과 수) ÷ tool_use 수. tool_use는 id로 dedup한다. Claude Code는 스키마에 맞지 않는 호출을 실행 전에 거절하고 `is_error:true`, `<tool_use_error>InputValidationError: …`를 남긴다(실제 세션에서 확인). 실행 실패(`Exit code 1` 등)는 `tool_errors`로만 센다.
+- **TTFT / TPOT**: OTel `api_request`의 `ttft_ms`, `duration_ms`로 호출마다 계산한다. TPOT = (duration_ms − ttft_ms) ÷ (output_tokens − 1), output_tokens ≤ 1인 호출은 뺀다. 세션별 중앙값과 P95(nearest-rank)를 낸다. OTel이 없는 세션은 `null`이다.
 - **활동 (스킬/에이전트/MCP/훅)**: **훅 이벤트 스트림에서만 도출한다.** transcript의 `attribution*` 필드는 Claude Code 자체의 귀속 정보라서 참고용으로 `api_calls.attribution`에 저장만 한다.
 
 ## 4. 고정 오버헤드와 귀속 규칙

@@ -183,7 +183,7 @@ export function sessionSummary(db: DB, sid: string) {
     config_hash: cfg?.config_hash ?? null, run: run ?? null, cost_note: COST_NOTE,
     totals: agg(cs, prices), main: agg(cs.filter(c => !c.agent_id), prices), subagents: agg(cs.filter(c => c.agent_id), prices), by_model: byModel,
     turns: turnRows, unassigned_calls: cs.filter(c => !c.prompt_id).length, compactions: turnRows.filter(t => t.compaction).length,
-    hook_events: act.events, validation: validation(db, sid, cs, prices),
+    hook_events: act.events, ...transcriptMetrics(db, sid), latency: latency(db, sid), validation: validation(db, sid, cs, prices),
   };
 }
 
@@ -219,18 +219,62 @@ export function validation(db: DB, sid: string, cs = calls(db, sid), prices = lo
   };
 }
 
+// ---------- Reliability & latency (DESIGN §3) ----------
+const contentText = (c: any): string => typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => b?.text ?? '').join('\n') : '';
+
+/** Duration (first..last transcript timestamp, main + subagents) and Tool Call Validity from stored raw records. */
+export function transcriptMetrics(db: DB, sid: string) {
+  const raws = db.prepare('SELECT raw FROM transcript_records WHERE session_id=? AND parse_ok=1').all(sid) as Row[];
+  let min: string | null = null, max: string | null = null, errors = 0, invalid = 0;
+  const uses = new Set<string>();
+  for (const { raw } of raws) {
+    const r = JSON.parse(raw);
+    if (r.timestamp) { if (!min || r.timestamp < min) min = r.timestamp; if (!max || r.timestamp > max) max = r.timestamp; }
+    const content = Array.isArray(r.message?.content) ? r.message.content : [];
+    for (const b of content) {
+      if (r.type === 'assistant' && b?.type === 'tool_use') uses.add(b.id); // one call spans several records -> dedup by id
+      if (r.type === 'user' && b?.type === 'tool_result' && b.is_error) {
+        errors++;
+        // Claude Code rejects schema-invalid calls before running them: "<tool_use_error>InputValidationError: ..."
+        if (contentText(b.content).includes('InputValidationError')) invalid++;
+      }
+    }
+  }
+  return {
+    duration_s: min && max ? (Date.parse(max) - Date.parse(min)) / 1000 : null,
+    tool_calls: uses.size, tool_errors: errors, tool_calls_invalid: invalid,
+    tool_call_validity: uses.size ? (uses.size - invalid) / uses.size : null,
+  };
+}
+
+/** TTFT and TPOT per API call from OTel api_request (ttft_ms, duration_ms). TPOT = (duration - ttft) / (output_tokens - 1). */
+export function latency(db: DB, sid: string) {
+  const rows = (db.prepare('SELECT raw FROM otel_api_requests WHERE session_id=?').all(sid) as Row[]).map(r => JSON.parse(r.raw));
+  const ttft = rows.map(a => Number(a.ttft_ms)).filter(Number.isFinite);
+  const tpot = rows.filter(a => Number(a.output_tokens) > 1 && Number.isFinite(Number(a.ttft_ms)) && Number.isFinite(Number(a.duration_ms)))
+    .map(a => (Number(a.duration_ms) - Number(a.ttft_ms)) / (Number(a.output_tokens) - 1));
+  if (!ttft.length) return null; // no OTel for this session
+  return { otel_calls: rows.length, ttft_ms: { median: stats(ttft).median, p95: percentile(ttft, 0.95) }, tpot_ms: { median: stats(tpot).median, p95: percentile(tpot, 0.95) } };
+}
+
 // ---------- Experiments ----------
+/** Nearest-rank percentile. */
+export function percentile(xs: number[], p: number) {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.max(0, Math.ceil(p * s.length) - 1)];
+}
 const T95 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042];
 export function stats(xs: number[]) {
   const n = xs.length;
-  if (!n) return { n: 0, mean: null, median: null, variance: null, stdev: null, ci95: null };
+  if (!n) return { n: 0, mean: null, median: null, p95: null, variance: null, stdev: null, ci95: null };
   const mean = xs.reduce((a, b) => a + b, 0) / n;
   const s = [...xs].sort((a, b) => a - b);
   const median = n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2;
   const variance = n > 1 ? xs.reduce((a, x) => a + (x - mean) ** 2, 0) / (n - 1) : null; // sample variance
   const stdev = variance == null ? null : Math.sqrt(variance);
   const half = stdev == null ? null : (T95[n - 2] ?? 1.96) * stdev / Math.sqrt(n); // shortcut: z for df>30
-  return { n, mean, median, variance, stdev, ci95: half == null ? null : [mean - half, mean + half] };
+  return { n, mean, median, p95: percentile(xs, 0.95), variance, stdev, ci95: half == null ? null : [mean - half, mean + half] };
 }
 
 export function sessionMetrics(db: DB, sid: string, prices = loadPrices(db)) {
@@ -238,12 +282,15 @@ export function sessionMetrics(db: DB, sid: string, prices = loadPrices(db)) {
   const t = agg(cs, prices);
   const a = attribution(db, sid, prices);
   const turns = db.prepare('SELECT count(*) n, sum(compaction) c FROM turns WHERE session_id=?').get(sid) as Row;
+  const tm = transcriptMetrics(db, sid), lat = latency(db, sid);
   return {
     cost_usd_est: t.cost_usd_est, total_tokens: t.input + t.output + t.cache_creation + t.cache_read, output_tokens: t.output,
     cache_hit_rate: t.cache_hit_rate, api_calls: t.calls, turns: turns.n, compactions: turns.c ?? 0,
     fixed_overhead_tokens_est: a.fixed_overhead?.estimated_tokens ?? null,
     first_call_prompt_tokens: a.fixed_overhead?.first_call_prompt_tokens_measured ?? null,
     first_call_cache_read_tokens: a.fixed_overhead?.first_call_cache_read_tokens ?? null,
+    duration_s: tm.duration_s, tool_call_validity: tm.tool_call_validity,
+    ttft_ms_median: lat?.ttft_ms.median ?? null, tpot_ms_median: lat?.tpot_ms.median ?? null,
   };
 }
 

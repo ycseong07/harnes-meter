@@ -45,7 +45,7 @@ server.registerTool('record_event', {
 });
 
 server.registerTool('get_session_summary', {
-  description: 'Per-session measurement: tokens by type (input/output/cache_creation/cache_read), cache hit rate, ESTIMATED cost, per-turn rollup incl. subagents, compaction flags, hook-derived activity (skills/agents/MCP tools), fixed overhead + attribution, parser health and OTel cross-check. Defaults to the most recent session.',
+  description: 'Per-session measurement: tokens by type (input/output/cache_creation/cache_read), cache hit rate, ESTIMATED cost, per-turn rollup incl. subagents, compaction flags, hook-derived activity (skills/agents/MCP tools), fixed overhead + attribution, duration, tool call validity (InputValidationError), TTFT/TPOT (OTel), parser health and OTel cross-check. Defaults to the most recent session.',
   inputSchema: { session_id: z.string().optional(), include_turns: z.boolean().optional() },
 }, async ({ session_id, include_turns }) => {
   const sid = session_id ?? latestSession();
@@ -55,7 +55,7 @@ server.registerTool('get_session_summary', {
 });
 
 server.registerTool('compare_configs', {
-  description: 'Experiment table: runs of the same task grouped by config_hash with n/mean/median/variance/stdev/95% CI for cost (ESTIMATED), tokens, cache hit rate, fixed overhead. Runs are tagged via HARNESS_TASK_ID/HARNESS_RUN_ID env at launch or record_event kind=run.',
+  description: 'Experiment table: runs of the same task grouped by config_hash with n/mean/median/p95/variance/stdev/95% CI for cost (ESTIMATED), tokens, cache hit rate, fixed overhead, duration (P95 completion time), tool call validity, median TTFT/TPOT. Runs are tagged via HARNESS_TASK_ID/HARNESS_RUN_ID env at launch or record_event kind=run.',
   inputSchema: { task_id: z.string().optional() },
 }, async ({ task_id }) => json(compareConfigs(db, task_id)));
 
