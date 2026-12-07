@@ -9,3 +9,5 @@ Claude Code 하네스 설정에 따라 비용과 토큰이 어떻게 달라지�
 5. [docs/INSTALL.md](docs/INSTALL.md): 설치, 훅·OTel·MCP 설정, 실험 실행 방법
 
 모든 비용은 **추정치**다 (단가 × transcript 토큰).
+
+# 지표 리스트 추가
